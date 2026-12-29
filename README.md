@@ -20,12 +20,12 @@ shasum -a 256 -c food-app-1.0.<N>.apk.sha256
 
 A multi-architecture Docker image (`linux/arm64`, `linux/amd64`) is published on GitHub Container Registry:
 
-- `ghcr.io/Batirro/food-app-server:latest`
-- `ghcr.io/Batirro/food-app-server:sha-<SHORT_SHA>`
+- `ghcr.io/batirro/food-app-server:latest`
+- `ghcr.io/batirro/food-app-server:sha-<SHORT_SHA>`
 
 Usage example:
 ```sh
-docker pull ghcr.io/Batirro/food-app-server:latest
+docker pull ghcr.io/batirro/food-app-server:latest
 ```
 
 ```yaml
@@ -39,10 +39,7 @@ services:
       PORT: “8080”
       HOST: “0.0.0.0”
       DB_PATH: “/data/foodapp.db”
-      RELEASES_DIR: “/data/releases”
     volumes:
       - ./server-data:/data
     restart: unless-stopped
 ```
-
-Translated with DeepL.com (free version)
