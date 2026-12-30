@@ -1,0 +1,29 @@
+{
+  "name": "FoodApp",
+  "identifier": "pl.foodapp.source",
+  "subtitle": "Wydania iOS z GitHub Releases",
+  "description": "Oficjalne źródło SideStore / AltStore dla aplikacji FoodApp.",
+  "iconURL": "https://raw.githubusercontent.com/Batirro/food-app/sidestore/app-icon.png",
+  "apps": [
+    {
+      "name": "FoodApp",
+      "bundleIdentifier": "pl.foodapp.iosApp",
+      "developerName": "Batirro Homelab",
+      "localizedDescription": "Planer posiłków i lista zakupów dla domowników.",
+      "iconURL": "https://raw.githubusercontent.com/Batirro/food-app/sidestore/app-icon.png",
+      "tintColor": "#5B7A58",
+      "versions": [
+        {
+          "version": "1.1.0",
+          "buildVersion": "31",
+          "date": "2026-12-30T00:52:34Z",
+          "localizedDescription": "### Changes\n- Fixed missing trailing newline in release changelog generator (#51)\n- Added automatic release changelog generation from git history (#50)\n- Optimized iOS build by replacing extended Material icons (#49)\n- Added iOS GitHub Releases and SideStore source publishing (#48)\n- Fixed meal ID collisions, static cook label, and removed participant picker (#44)\n- Fixed missing localTimeZone import in iOS PlatformClock (#43)\n- Restrict GitHub Releases and GHCR pushes to minor version tags (#42)\n- Hid internal sync version number from UI (#40)\n- Updated GEMINI rules with branching and iOS parity (#41)\n- Updated Oracle compose and docs for Arcane and Doppler (#38)\n- fix/sync-weekly-reset-loop (#39)\n- Fixed missing Foundation import in iOS PlatformClock (#37)\n- Added weekday auto-selection and Monday progress reset (#33)\n- Added server access key, rate limiting and SSRF hardening (#36)\n- Add GHCR multi-arch server push and GitHub Releases APK upload (#35)",
+          "downloadURL": "https://github.com/Batirro/food-app/releases/download/v1.1.0/food-app-1.1.0.ipa",
+          "size": 12873815,
+          "sha256": "471e0ff33932b59198c5e27e655c11a597a5075cf1ef380d774dc6e703e590a7",
+          "minOSVersion": "15.0"
+        }
+      ]
+    }
+  ]
+}
