@@ -1,0 +1,270 @@
+name: Build iOS (AltStore)
+
+run-name: "Build iOS (${{ inputs.publish_target }} ${{ inputs.version_name }}) [${{ inputs.dispatch_id }}]"
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: Unique Forgejo dispatch identifier
+        required: true
+        type: string
+      commit_sha:
+        description: Full 40-char Forgejo commit SHA to build
+        required: true
+        type: string
+      staging_branch:
+        description: Temporary branch in private GH_SRC_REPO containing commit_sha
+        required: true
+        type: string
+      publish_target:
+        description: Where to publish the built unsigned IPA
+        required: true
+        type: choice
+        options:
+          - backend
+          - github
+          - none
+      version_name:
+        description: Marketing version (e.g. 1.0.1234 or 1.2.0)
+        required: true
+        type: string
+      build_number:
+        description: Numeric build number
+        required: true
+        type: string
+      release_tag:
+        description: Git tag name (required when publish_target=github)
+        required: false
+        default: ""
+        type: string
+      changelog_b64:
+        description: Base64-encoded UTF-8 changelog
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Validate inputs
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          STAGING_BRANCH: ${{ inputs.staging_branch }}
+          PUBLISH_TARGET: ${{ inputs.publish_target }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$COMMIT_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "Invalid commit_sha: $COMMIT_SHA" >&2
+            exit 1
+          fi
+          if ! [[ "$STAGING_BRANCH" =~ ^ci-ios/[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid staging_branch: $STAGING_BRANCH" >&2
+            exit 1
+          fi
+          if ! [[ "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Invalid build_number: $BUILD_NUMBER" >&2
+            exit 1
+          fi
+          if [ -z "$VERSION_NAME" ]; then
+            echo "Missing version_name" >&2
+            exit 1
+          fi
+          if [ "$PUBLISH_TARGET" = "github" ] && [ -z "$RELEASE_TAG" ]; then
+            echo "release_tag is required when publish_target=github" >&2
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Fetch exact commit from private GitHub source repo
+        shell: bash
+        env:
+          GH_SRC_REPO: ${{ vars.GH_SRC_REPO || secrets.GH_SRC_REPO }}
+          GH_SRC_READ_TOKEN: ${{ secrets.GH_SRC_READ_TOKEN }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          STAGING_BRANCH: ${{ inputs.staging_branch }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_SRC_REPO" ]; then
+            echo "Missing GH_SRC_REPO variable/secret in GitHub repository settings." >&2
+            exit 1
+          fi
+          if [ -z "$GH_SRC_READ_TOKEN" ]; then
+            echo "Missing GH_SRC_READ_TOKEN secret in GitHub repository settings." >&2
+            exit 1
+          fi
+
+          AUTH_B64=$(printf 'x-access-token:%s' "$GH_SRC_READ_TOKEN" | base64 | tr -d '\n')
+          rm -rf src
+          mkdir -p src
+          cd src
+          git init
+          git remote add origin "https://github.com/${GH_SRC_REPO}.git"
+          git -c "http.extraheader=Authorization: Basic ${AUTH_B64}" fetch --depth 1 origin "refs/heads/${STAGING_BRANCH}"
+          FETCHED_SHA=$(git rev-parse FETCH_HEAD)
+          if [ "$FETCHED_SHA" != "$COMMIT_SHA" ]; then
+            echo "Fetched commit ${FETCHED_SHA} does not match expected ${COMMIT_SHA}." >&2
+            exit 1
+          fi
+          git checkout --detach FETCH_HEAD
+          chmod +x gradlew
+
+      - name: Cache Gradle and Kotlin/Native
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.konan
+          key: ${{ runner.os }}-kmp-ios-${{ hashFiles('src/gradle/libs.versions.toml', 'src/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-kmp-ios-
+
+      - name: Decode changelog
+        shell: bash
+        env:
+          CHANGELOG_B64: ${{ inputs.changelog_b64 }}
+        run: |
+          set -euo pipefail
+          python3 - "$CHANGELOG_B64" "$RUNNER_TEMP/changelog.txt" <<'PY'
+          import base64, sys
+          raw, out_path = sys.argv[1], sys.argv[2]
+          text = base64.b64decode(raw).decode("utf-8") if raw else ""
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write(text)
+          PY
+
+      - name: Build unsigned iOS IPA for AltStore
+        id: build
+        shell: bash
+        env:
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          GRADLE_OPTS: "-Xmx4g -Dorg.gradle.daemon=false"
+        run: |
+          set -euo pipefail
+          cd src
+          DERIVED_DIR="${RUNNER_TEMP}/ios-derived"
+          rm -rf "$DERIVED_DIR" .ci-ipa dist
+          mkdir -p "$DERIVED_DIR" .ci-ipa/Payload dist
+
+          xcodebuild \
+            -project iosApp/iosApp.xcodeproj \
+            -scheme iosApp \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$DERIVED_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            MARKETING_VERSION="${VERSION_NAME}" \
+            CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+            build
+
+          APP_SRC="${DERIVED_DIR}/Build/Products/Release-iphoneos/iosApp.app"
+          test -d "$APP_SRC"
+          cp -R "$APP_SRC" ".ci-ipa/Payload/iosApp.app"
+          rm -rf ".ci-ipa/Payload/iosApp.app/_CodeSignature" ".ci-ipa/Payload/iosApp.app/embedded.mobileprovision"
+
+          IPA_DST="dist/food-app-${VERSION_NAME}.ipa"
+          (cd .ci-ipa && zip -qry "$OLDPWD/${IPA_DST}" Payload)
+
+          SHA256=$(shasum -a 256 "$IPA_DST" | awk '{print $1}')
+          SIZE_BYTES=$(stat -f%z "$IPA_DST")
+          SHORT_SHA=$(git rev-parse --short=8 HEAD)
+
+          echo "ipa_path=${IPA_DST}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Built ${IPA_DST} (size=${SIZE_BYTES}, sha256=${SHA256})"
+
+      - name: Publish IPA to private backend (AltStore)
+        if: inputs.publish_target == 'backend'
+        shell: bash
+        env:
+          BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL || 'https://food-app.batirro.eu' }}
+          RELEASE_UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          IPA_PATH: ${{ steps.build.outputs.ipa_path }}
+          IPA_SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_UPLOAD_TOKEN" ]; then
+            echo "Missing RELEASE_UPLOAD_TOKEN secret in GitHub repository settings." >&2
+            exit 1
+          fi
+
+          CHANGELOG_SINGLE=$(python3 - "$RUNNER_TEMP/changelog.txt" <<'PY'
+          import sys
+          text = open(sys.argv[1], "r", encoding="utf-8").read()
+          print(" ".join(text.split())[:240])
+          PY
+          )
+
+          cd src
+          curl --fail-with-body -sSL -X POST \
+            -H "Authorization: Bearer ${RELEASE_UPLOAD_TOKEN}" \
+            -H "X-Expected-Sha256: ${IPA_SHA256}" \
+            -H "X-Release-Changelog: ${CHANGELOG_SINGLE}" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@${IPA_PATH}" \
+            "${BACKEND_BASE_URL%/}/api/v1/releases/ios?buildNumber=${BUILD_NUMBER}&versionName=${VERSION_NAME}&bundleIdentifier=pl.foodapp.iosApp&minOSVersion=15.0"
+          echo ""
+
+      - name: Publish IPA to GitHub Releases
+        if: inputs.publish_target == 'github'
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_NAME: FoodApp ${{ inputs.release_tag }}
+          RELEASE_COMMIT_SHA: ${{ steps.build.outputs.short_sha }}
+          ASSET_PATH: ${{ steps.build.outputs.ipa_path }}
+          ASSET_CONTENT_TYPE: application/octet-stream
+          ASSET_SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          cd src
+          RELEASE_CHANGELOG=$(cat "$RUNNER_TEMP/changelog.txt")
+          export RELEASE_CHANGELOG
+          sh ci/publish-github-release.sh
+
+      - name: Update AltStore source on GitHub
+        if: inputs.publish_target == 'github'
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIDESTORE_BRANCH: sidestore
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          VERSION_NAME: ${{ inputs.version_name }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          ASSET_PATH: ${{ steps.build.outputs.ipa_path }}
+          ASSET_SIZE: ${{ steps.build.outputs.size_bytes }}
+          ASSET_SHA256: ${{ steps.build.outputs.sha256 }}
+          BUNDLE_ID: pl.foodapp.iosApp
+          MIN_OS_VERSION: "15.0"
+          ICON_PATH: server/src/main/resources/app-icon.png
+        run: |
+          set -euo pipefail
+          cd src
+          RELEASE_CHANGELOG=$(cat "$RUNNER_TEMP/changelog.txt")
+          export RELEASE_CHANGELOG
+          sh ci/update-sidestore-source.sh
