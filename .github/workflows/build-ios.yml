@@ -193,39 +193,14 @@ jobs:
           echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "Built ${IPA_DST} (size=${SIZE_BYTES}, sha256=${SHA256})"
 
-      - name: Publish IPA to private backend (AltStore)
+      - name: Upload IPA artifact for Forgejo backend publish
         if: inputs.publish_target == 'backend'
-        shell: bash
-        env:
-          BACKEND_BASE_URL: ${{ vars.BACKEND_BASE_URL || 'https://food-app.batirro.eu' }}
-          RELEASE_UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}
-          BUILD_NUMBER: ${{ inputs.build_number }}
-          VERSION_NAME: ${{ inputs.version_name }}
-          IPA_PATH: ${{ steps.build.outputs.ipa_path }}
-          IPA_SHA256: ${{ steps.build.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          if [ -z "$RELEASE_UPLOAD_TOKEN" ]; then
-            echo "Missing RELEASE_UPLOAD_TOKEN secret in GitHub repository settings." >&2
-            exit 1
-          fi
-
-          CHANGELOG_SINGLE=$(python3 - "$RUNNER_TEMP/changelog.txt" <<'PY'
-          import sys
-          text = open(sys.argv[1], "r", encoding="utf-8").read()
-          print(" ".join(text.split())[:240])
-          PY
-          )
-
-          cd src
-          curl --fail-with-body -sSL -X POST \
-            -H "Authorization: Bearer ${RELEASE_UPLOAD_TOKEN}" \
-            -H "X-Expected-Sha256: ${IPA_SHA256}" \
-            -H "X-Release-Changelog: ${CHANGELOG_SINGLE}" \
-            -H "Content-Type: application/octet-stream" \
-            --data-binary "@${IPA_PATH}" \
-            "${BACKEND_BASE_URL%/}/api/v1/releases/ios?buildNumber=${BUILD_NUMBER}&versionName=${VERSION_NAME}&bundleIdentifier=pl.foodapp.iosApp&minOSVersion=15.0"
-          echo ""
+        uses: actions/upload-artifact@v4
+        with:
+          name: food-app-ios-${{ inputs.dispatch_id }}
+          path: src/${{ steps.build.outputs.ipa_path }}
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Publish IPA to GitHub Releases
         if: inputs.publish_target == 'github'
